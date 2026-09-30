@@ -96,6 +96,8 @@
 .paused-banner .warning-icon { background: #b88a21; }
 .setting-number { display: grid; grid-template-columns: 1fr 92px; align-items: center; gap: 12px; margin: 14px 0; font-size: 13px; }
 .setting-number input { width: 92px; }
+.setting-dns { margin: 14px 0; font-size: 13px; }
+.setting-dns .save-state { align-self: flex-end; min-height: 14px; }
 .dirty-footer { background: transparent; border-top: 0; box-shadow: none; backdrop-filter: none; }
 .save-state { min-width: 52px; color: var(--muted); font-size: 11px; font-style: normal; text-align: right; }
 .save-state.saved { color: #23863a; }
