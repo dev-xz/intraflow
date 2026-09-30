@@ -511,6 +511,7 @@ func makeHostHandler(h *hostState) ipc.Handler {
 			return ipc.SettingsDTO{
 				Paused:            s.Paused,
 				DNSRefreshMinutes: s.DNSRefreshMinutes,
+				CustomDNS:         s.CustomDNS,
 				AutoStartState:    autostartStateString(),
 			}, nil
 
@@ -772,6 +773,7 @@ func fromIPCSettingsDTO(d ipc.SettingsDTO) config.Settings {
 	return config.Settings{
 		Paused:            d.Paused,
 		DNSRefreshMinutes: d.DNSRefreshMinutes,
+		CustomDNS:         d.CustomDNS,
 	}
 }
 

@@ -552,16 +552,21 @@ func NewPool() *Pool {
 // existing callers continue to compile. Periodic DNS refresh is disabled
 // (refreshEvery=0). Lane C rewires callers to pass settings.DNSRefreshMinutes.
 func (p *Pool) Start(ctx context.Context, id string, localPort int, internalHost string, internalPort int) error {
-	return p.StartWithRefresh(ctx, id, localPort, internalHost, internalPort, 0, nil)
+	return p.StartWithRefresh(ctx, id, localPort, internalHost, internalPort, 0, nil, nil)
 }
 
 // StartWithRefresh is the extended constructor entry: like Start but also
-// passes a DNS refresh interval and an optional outbound dial function (nil →
-// net.Dial). It is the primary constructor Lane C wires up.
-func (p *Pool) StartWithRefresh(ctx context.Context, id string, localPort int, internalHost string, internalPort int, refreshEvery time.Duration, dial func(network, address string) (net.Conn, error)) error {
+// passes a DNS refresh interval, an optional outbound dial function (nil →
+// net.Dial), and an optional hostname resolver (nil → defaultLookupIP, i.e.
+// the OS resolver). Pass forwarder.LookupViaServer's result to resolve
+// targets via a user-configured DNS server instead.
+func (p *Pool) StartWithRefresh(ctx context.Context, id string, localPort int, internalHost string, internalPort int, refreshEvery time.Duration, dial func(network, address string) (net.Conn, error), lookupIP func(host string) (string, error)) error {
 	p.stopLocked(id, false)
 
 	f := New(localPort, internalHost, internalPort, refreshEvery, dial)
+	if lookupIP != nil {
+		f.lookupIP = lookupIP
+	}
 	if err := f.Start(ctx); err != nil {
 		p.mu.Lock()
 		// Preserve the failed forwarder so its StatusError is queryable, but

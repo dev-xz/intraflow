@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,10 @@ type Orchestrator struct {
 	saveConfig func(*config.Config) error
 	readHosts  func() (string, error)
 	writeHosts func(content string) error // retained for signature compat; unused in the split model
+	// lookupForSettingsFn builds the hostname resolver for forward targets
+	// from settings (custom DNS server vs OS resolver). Tests replace it to
+	// observe resolver wiring without real DNS.
+	lookupForSettingsFn func(config.Settings) func(host string) (string, error)
 }
 
 // New loads the real config from disk, creates a forwarder Pool, and returns
@@ -62,14 +67,15 @@ func New(ctx context.Context) (*Orchestrator, error) {
 		return nil, fmt.Errorf("orchestrator: load config: %w", err)
 	}
 	return &Orchestrator{
-		ctx:        innerCtx,
-		cancel:     cancel,
-		config:     cfg,
-		pool:       forwarder.NewPool(),
-		loadConfig: config.Load,
-		saveConfig: func(c *config.Config) error { return c.Save() },
-		readHosts:  defaultReadHosts,
-		writeHosts: hosts.WriteHostsElevated,
+		ctx:                 innerCtx,
+		cancel:              cancel,
+		config:              cfg,
+		pool:                forwarder.NewPool(),
+		loadConfig:          config.Load,
+		saveConfig:          func(c *config.Config) error { return c.Save() },
+		readHosts:           defaultReadHosts,
+		writeHosts:          hosts.WriteHostsElevated,
+		lookupForSettingsFn: lookupForSettings,
 	}, nil
 }
 
@@ -82,14 +88,15 @@ func New(ctx context.Context) (*Orchestrator, error) {
 func NewForTesting(ctx context.Context, cfg *config.Config, readHosts func() (string, error), writeHosts func(string) error) *Orchestrator {
 	innerCtx, cancel := context.WithCancel(ctx)
 	return &Orchestrator{
-		ctx:        innerCtx,
-		cancel:     cancel,
-		config:     cfg,
-		pool:       forwarder.NewPool(),
-		loadConfig: func() (*config.Config, error) { return cfg, nil },
-		saveConfig: func(*config.Config) error { return nil },
-		readHosts:  readHosts,
-		writeHosts: writeHosts,
+		ctx:                 innerCtx,
+		cancel:              cancel,
+		config:              cfg,
+		pool:                forwarder.NewPool(),
+		loadConfig:          func() (*config.Config, error) { return cfg, nil },
+		saveConfig:          func(*config.Config) error { return nil },
+		readHosts:          readHosts,
+		writeHosts:         writeHosts,
+		lookupForSettingsFn: lookupForSettings,
 	}
 }
 
@@ -137,17 +144,36 @@ func (o *Orchestrator) GetSettings() config.Settings {
 
 // SetSettings updates the application settings and persists them to disk.
 // DNSRefreshMinutes is clamped to config.DefaultDNSRefreshMinutes when it is
-// less than 1. The new refresh interval applies to forwards on their next
-// start (no live reticker is adjusted for already-running forwards).
+// less than 1. CustomDNS is trimmed and must be empty (OS resolver) or a
+// literal IPv4/IPv6 address; an invalid value is rejected with an error and
+// nothing is persisted or restarted. The new refresh interval applies to
+// forwards on their next start (no live reticker is adjusted for
+// already-running forwards). When CustomDNS changes, effective forwards are
+// restarted immediately via reconcilePool so they pick up the new resolver
+// (existing connections are dropped); other settings changes never restart
+// forwards.
 func (o *Orchestrator) SetSettings(s config.Settings) error {
 	if s.DNSRefreshMinutes < 1 {
 		s.DNSRefreshMinutes = config.DefaultDNSRefreshMinutes
 	}
+	s.CustomDNS = strings.TrimSpace(s.CustomDNS)
+	if err := config.ValidateCustomDNS(s.CustomDNS); err != nil {
+		return err
+	}
 	o.mu.Lock()
+	dnsChanged := s.CustomDNS != o.config.Settings.CustomDNS
 	o.config.Settings = s
 	cfg := o.config
+	effective := effectiveForwards(s.Paused, o.config.Forwards)
+	lookup := o.lookupForSettingsFn(s)
 	o.mu.Unlock()
-	return o.saveConfig(cfg)
+	if err := o.saveConfig(cfg); err != nil {
+		return err
+	}
+	if dnsChanged {
+		o.reconcilePool(effective, s.DNSRefreshMinutes, lookup)
+	}
+	return nil
 }
 
 // Statuses returns a snapshot of every forwarder's status in the pool, keyed
@@ -194,6 +220,7 @@ func (o *Orchestrator) StartupCheck() (hosts.Diff, error) {
 	o.mu.Lock()
 	paused := o.config.Settings.Paused
 	refreshMin := o.config.Settings.DNSRefreshMinutes
+	lookup := o.lookupForSettingsFn(o.config.Settings)
 	var effectiveForwards []config.Forward
 	for _, f := range o.config.Forwards {
 		if !paused && f.Enabled {
@@ -211,7 +238,7 @@ func (o *Orchestrator) StartupCheck() (hosts.Diff, error) {
 
 	if diff.Consistent {
 		for _, f := range effectiveForwards {
-			if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, time.Duration(refreshMin)*time.Minute, nil); err != nil {
+			if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, time.Duration(refreshMin)*time.Minute, nil, lookup); err != nil {
 				// A single failure to start shouldn't abort the whole
 				// startup; the user can retry via FixNow. The failed
 				// forwarder remains in the pool in StatusError.
@@ -295,6 +322,7 @@ func (o *Orchestrator) CompleteApplyAll(domains []config.Domain, forwards []conf
 	o.mu.Lock()
 	paused := o.config.Settings.Paused
 	refreshMin := o.config.Settings.DNSRefreshMinutes
+	lookup := o.lookupForSettingsFn(o.config.Settings)
 	o.config.Domains = make([]config.Domain, len(domains))
 	copy(o.config.Domains, domains)
 	o.config.Forwards = make([]config.Forward, len(forwards))
@@ -306,7 +334,7 @@ func (o *Orchestrator) CompleteApplyAll(domains []config.Domain, forwards []conf
 	if err := o.saveConfig(cfg); err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
-	o.reconcilePool(effective, refreshMin)
+	o.reconcilePool(effective, refreshMin, lookup)
 	return nil
 }
 
@@ -374,6 +402,7 @@ func (o *Orchestrator) CompleteResume() error {
 	o.mu.Lock()
 	o.config.Settings.Paused = false
 	refreshMin := o.config.Settings.DNSRefreshMinutes
+	lookup := o.lookupForSettingsFn(o.config.Settings)
 	cfg := o.config
 	effective := effectiveForwards(false, o.config.Forwards)
 	o.mu.Unlock()
@@ -381,7 +410,7 @@ func (o *Orchestrator) CompleteResume() error {
 	if err := o.saveConfig(cfg); err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
-	o.reconcilePool(effective, refreshMin)
+	o.reconcilePool(effective, refreshMin, lookup)
 	return nil
 }
 
@@ -411,9 +440,10 @@ func (o *Orchestrator) CompleteFixNow() error {
 	o.mu.Lock()
 	paused := o.config.Settings.Paused
 	refreshMin := o.config.Settings.DNSRefreshMinutes
+	lookup := o.lookupForSettingsFn(o.config.Settings)
 	effective := effectiveForwards(paused, o.config.Forwards)
 	o.mu.Unlock()
-	o.reconcilePool(effective, refreshMin)
+	o.reconcilePool(effective, refreshMin, lookup)
 	return nil
 }
 
@@ -460,6 +490,17 @@ func effectiveZoneEntries(paused bool, domains []config.Domain) []hosts.Entry {
 	return entries
 }
 
+// lookupForSettings returns the hostname resolver for forward targets: a
+// direct query to the configured custom DNS server (bypassing the OS
+// resolver and its cache) when Settings.CustomDNS is set, or nil — the pool
+// then falls back to the OS resolver — when empty.
+func lookupForSettings(s config.Settings) func(host string) (string, error) {
+	if s.CustomDNS == "" {
+		return nil
+	}
+	return forwarder.LookupViaServer(s.CustomDNS)
+}
+
 // effectiveForwards returns the forwards that should be running: those that
 // are Enabled and not blocked by the paused flag.
 func effectiveForwards(paused bool, forwards []config.Forward) []config.Forward {
@@ -477,9 +518,10 @@ func effectiveForwards(paused bool, forwards []config.Forward) []config.Forward 
 
 // reconcilePool stops every forwarder in the pool that is not in the desired
 // effective set, then starts (or restarts) each desired forward with the
-// given DNS refresh interval. A single bind failure does not abort the
-// reconcile; the failed forwarder stays in the pool in StatusError.
-func (o *Orchestrator) reconcilePool(desired []config.Forward, refreshMinutes int) {
+// given DNS refresh interval and hostname resolver (nil → OS resolver). A
+// single bind failure does not abort the reconcile; the failed forwarder
+// stays in the pool in StatusError.
+func (o *Orchestrator) reconcilePool(desired []config.Forward, refreshMinutes int, lookupIP func(host string) (string, error)) {
 	desiredIDs := make(map[string]struct{}, len(desired))
 	for _, f := range desired {
 		desiredIDs[f.ID] = struct{}{}
@@ -493,7 +535,7 @@ func (o *Orchestrator) reconcilePool(desired []config.Forward, refreshMinutes in
 	// Start/restart each effective forward.
 	refreshEvery := time.Duration(refreshMinutes) * time.Minute
 	for _, f := range desired {
-		if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, refreshEvery, nil); err != nil {
+		if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, refreshEvery, nil, lookupIP); err != nil {
 			// Surface via the forwarder's StatusError state; don't abort
 			// the whole reconcile for a single bind failure.
 			_ = err

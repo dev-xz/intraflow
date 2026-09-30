@@ -389,7 +389,7 @@ func (a *App) GetSettings() ipc.SettingsDTO {
 
 // SetSettings persists settings (host-side). AutoStartState is read-only and
 // ignored by the host; toggling autostart uses SetAutoStart. The frontend
-// sends {paused, dnsRefreshMinutes} only.
+// sends {paused, dnsRefreshMinutes, customDns}.
 func (a *App) SetSettings(s ipc.SettingsDTO) ipc.SimpleResult {
 	if a.ipc == nil {
 		return ipc.SimpleResult{Error: "ipc not connected"}

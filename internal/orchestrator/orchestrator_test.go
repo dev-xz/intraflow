@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,7 +285,7 @@ func TestCompleteApplyAll_Reconciles(t *testing.T) {
 	var written string
 	o := newOrch(t, cfg, zone, &written)
 	for _, f := range cfg.Forwards {
-		if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, time.Minute, nil); err != nil {
+		if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, time.Minute, nil, nil); err != nil {
 			t.Fatalf("start fwd %s: %v", f.ID, err)
 		}
 		waitForListening(t, o, f.ID)
@@ -341,7 +343,7 @@ func TestPauseResume_RoundTrip(t *testing.T) {
 	zone := hosts.BuildZone([]hosts.Entry{{IP: "127.0.0.1", Host: d.Domain}})
 	var written string
 	o := newOrch(t, cfg, zone, &written)
-	if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, time.Minute, nil); err != nil {
+	if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, time.Minute, nil, nil); err != nil {
 		t.Fatalf("start fwd: %v", err)
 	}
 	waitForListening(t, o, f.ID)
@@ -619,6 +621,144 @@ func TestSetSettings_Clamp(t *testing.T) {
 	}
 }
 
+// countingLookupBuilder replaces o.lookupForSettingsFn in tests: it records
+// every settings value it was called with and returns a stub resolver that
+// resolves any hostname to 127.0.0.1 while counting invocations (each
+// forwarder (re)start triggers exactly one startup resolution for a
+// hostname target, so the count observes restarts).
+type countingLookupBuilder struct {
+	mu      sync.Mutex
+	seen    []string // CustomDNS values the builder was called with
+	lookups int32    // total stub resolver invocations
+}
+
+func (b *countingLookupBuilder) build(s config.Settings) func(host string) (string, error) {
+	b.mu.Lock()
+	b.seen = append(b.seen, s.CustomDNS)
+	b.mu.Unlock()
+	return func(host string) (string, error) {
+		atomic.AddInt32(&b.lookups, 1)
+		return "127.0.0.1", nil
+	}
+}
+
+func (b *countingLookupBuilder) lookupCount() int {
+	return int(atomic.LoadInt32(&b.lookups))
+}
+
+func (b *countingLookupBuilder) lastSeen() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.seen) == 0 {
+		return "<none>"
+	}
+	return b.seen[len(b.seen)-1]
+}
+
+// newOrchWithStubDNS builds an orchestrator with one enabled hostname-target
+// forward and a stubbed resolver builder, then starts forwards via
+// StartupCheck (empty hosts zone, no domains → consistent).
+func newOrchWithStubDNS(t *testing.T, paused bool) (*Orchestrator, *countingLookupBuilder, config.Forward) {
+	t.Helper()
+	cfg := config.NewDefaultConfig()
+	cfg.Settings.Paused = paused
+	f := freeForward(t, "internal.svc")
+	cfg.Forwards = []config.Forward{f}
+	o := newOrch(t, cfg, "", nil)
+	b := &countingLookupBuilder{}
+	o.lookupForSettingsFn = b.build
+	if _, err := o.StartupCheck(); err != nil {
+		t.Fatalf("StartupCheck: %v", err)
+	}
+	return o, b, f
+}
+
+// TestSetSettings_CustomDNSChangeRestartsEffectiveForwards verifies that
+// changing CustomDNS rebuilds effective forwards with the new resolver
+// source (observed via a second startup resolution), persists the trimmed
+// value, and that an unrelated settings change does NOT restart forwards.
+func TestSetSettings_CustomDNSChangeRestartsEffectiveForwards(t *testing.T) {
+	t.Parallel()
+	o, b, f := newOrchWithStubDNS(t, false)
+	waitForListening(t, o, f.ID)
+	if got := b.lookupCount(); got != 1 {
+		t.Fatalf("startup lookups = %d, want 1", got)
+	}
+
+	// Change CustomDNS → effective forward must be rebuilt and re-resolve.
+	if err := o.SetSettings(config.Settings{Paused: false, DNSRefreshMinutes: 5, CustomDNS: " 119.29.29.29 "}); err != nil {
+		t.Fatalf("SetSettings: %v", err)
+	}
+	waitForListening(t, o, f.ID)
+	if got := b.lookupCount(); got != 2 {
+		t.Fatalf("lookups after CustomDNS change = %d, want 2 (restart re-resolves)", got)
+	}
+	if got := b.lastSeen(); got != "119.29.29.29" {
+		t.Fatalf("resolver builder last saw CustomDNS %q, want trimmed 119.29.29.29", got)
+	}
+	if got := o.GetSettings().CustomDNS; got != "119.29.29.29" {
+		t.Fatalf("persisted CustomDNS = %q, want trimmed 119.29.29.29", got)
+	}
+
+	// Unrelated change (refresh interval only) → no restart.
+	if err := o.SetSettings(config.Settings{Paused: false, DNSRefreshMinutes: 9, CustomDNS: "119.29.29.29"}); err != nil {
+		t.Fatalf("SetSettings: %v", err)
+	}
+	if got := b.lookupCount(); got != 2 {
+		t.Fatalf("lookups after unrelated change = %d, want 2 (no restart)", got)
+	}
+
+	// Clearing CustomDNS is also a change → restart once more.
+	if err := o.SetSettings(config.Settings{Paused: false, DNSRefreshMinutes: 9, CustomDNS: ""}); err != nil {
+		t.Fatalf("SetSettings: %v", err)
+	}
+	waitForListening(t, o, f.ID)
+	if got := b.lookupCount(); got != 3 {
+		t.Fatalf("lookups after clearing CustomDNS = %d, want 3", got)
+	}
+	if got := b.lastSeen(); got != "" {
+		t.Fatalf("resolver builder last saw CustomDNS %q, want empty", got)
+	}
+}
+
+// TestSetSettings_InvalidCustomDNSRejected verifies that a non-literal-IP
+// CustomDNS is rejected: error returned, settings unchanged, no restart.
+func TestSetSettings_InvalidCustomDNSRejected(t *testing.T) {
+	t.Parallel()
+	o, b, f := newOrchWithStubDNS(t, false)
+	waitForListening(t, o, f.ID)
+
+	err := o.SetSettings(config.Settings{Paused: false, DNSRefreshMinutes: 5, CustomDNS: "dns.example.com"})
+	if err == nil {
+		t.Fatal("expected error for hostname CustomDNS, got nil")
+	}
+	if got := o.GetSettings().CustomDNS; got != "" {
+		t.Fatalf("CustomDNS should remain empty after rejection, got %q", got)
+	}
+	if got := b.lookupCount(); got != 1 {
+		t.Fatalf("lookups after rejected change = %d, want 1 (no restart)", got)
+	}
+}
+
+// TestSetSettings_CustomDNSChangeWhilePaused verifies that changing
+// CustomDNS while paused starts nothing.
+func TestSetSettings_CustomDNSChangeWhilePaused(t *testing.T) {
+	t.Parallel()
+	o, b, f := newOrchWithStubDNS(t, true)
+	if st, ok := o.pool.Statuses()[f.ID]; ok && st.State == forwarder.StatusListening {
+		t.Fatal("forward should not be listening while paused")
+	}
+	if err := o.SetSettings(config.Settings{Paused: true, DNSRefreshMinutes: 5, CustomDNS: "119.29.29.29"}); err != nil {
+		t.Fatalf("SetSettings: %v", err)
+	}
+	if got := b.lookupCount(); got != 0 {
+		t.Fatalf("lookups while paused = %d, want 0 (nothing started)", got)
+	}
+	if st, ok := o.pool.Statuses()[f.ID]; ok && st.State == forwarder.StatusListening {
+		t.Fatal("forward should still not be listening after paused settings change")
+	}
+}
+
 // --- ListDomains / ListForwards / CurrentHostsZone ---
 
 func TestListDomainsForwards(t *testing.T) {
@@ -687,7 +827,7 @@ func TestStatuses(t *testing.T) {
 	cfg.Forwards = []config.Forward{f}
 	o := newOrch(t, cfg, "", nil)
 
-	if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, time.Minute, nil); err != nil {
+	if err := o.pool.StartWithRefresh(o.ctx, f.ID, f.ListenPort, f.TargetHost, f.TargetPort, time.Minute, nil, nil); err != nil {
 		t.Fatalf("start fwd: %v", err)
 	}
 	waitForListening(t, o, f.ID)

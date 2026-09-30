@@ -171,6 +171,7 @@ export namespace ipc {
 	export class SettingsDTO {
 	    paused: boolean;
 	    dnsRefreshMinutes: number;
+	    customDns: string;
 	    autoStartState: string;
 	
 	    static createFrom(source: any = {}) {
@@ -181,6 +182,7 @@ export namespace ipc {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.paused = source["paused"];
 	        this.dnsRefreshMinutes = source["dnsRefreshMinutes"];
+	        this.customDns = source["customDns"];
 	        this.autoStartState = source["autoStartState"];
 	    }
 	}

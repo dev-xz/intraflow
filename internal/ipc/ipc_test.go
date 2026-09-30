@@ -129,7 +129,7 @@ func TestIPC_BroadcastEvent(t *testing.T) {
 		if method != MethodGetSettings {
 			t.Fatalf("unexpected method %q", method)
 		}
-		return SettingsDTO{Paused: true, DNSRefreshMinutes: 5, AutoStartState: "enabled"}, nil
+		return SettingsDTO{Paused: true, DNSRefreshMinutes: 5, CustomDNS: "119.29.29.29", AutoStartState: "enabled"}, nil
 	}
 	srv, err := ListenAndServe(handler)
 	if err != nil {
@@ -199,7 +199,7 @@ func TestIPC_BroadcastEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSettings after event: %v", err)
 	}
-	if s.AutoStartState != "enabled" || !s.Paused || s.DNSRefreshMinutes != 5 {
+	if s.AutoStartState != "enabled" || !s.Paused || s.DNSRefreshMinutes != 5 || s.CustomDNS != "119.29.29.29" {
 		t.Fatalf("unexpected settings after event: %+v", s)
 	}
 }

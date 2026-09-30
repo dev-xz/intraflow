@@ -302,7 +302,12 @@ type ForwardStatusDTO struct {
 type SettingsDTO struct {
 	Paused            bool   `json:"paused"`
 	DNSRefreshMinutes int    `json:"dnsRefreshMinutes"`
-	AutoStartState    string `json:"autoStartState"`
+	// CustomDNS is an optional literal IPv4/IPv6 DNS server address that
+	// forward-target resolution queries directly (bypassing the OS resolver
+	// and its cache). Empty means the OS resolver is used. Invalid values
+	// are rejected by the host with an error on SetSettings.
+	CustomDNS      string `json:"customDns"`
+	AutoStartState string `json:"autoStartState"`
 }
 
 // DiffDTO mirrors hosts.Diff for the frontend banner.

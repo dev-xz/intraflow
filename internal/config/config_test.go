@@ -64,6 +64,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	in.Settings.Paused = true
 	in.Settings.DNSRefreshMinutes = 10
+	in.Settings.CustomDNS = "119.29.29.29"
 
 	if err := in.Save(); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -97,6 +98,104 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	if out.Settings.DNSRefreshMinutes != in.Settings.DNSRefreshMinutes {
 		t.Fatalf("settings DNSRefreshMinutes mismatch: %+v", out.Settings)
+	}
+	if out.Settings.CustomDNS != in.Settings.CustomDNS {
+		t.Fatalf("settings CustomDNS mismatch: got %q, want %q", out.Settings.CustomDNS, in.Settings.CustomDNS)
+	}
+}
+
+// TestValidateCustomDNS covers the accept/reject table for the custom DNS
+// server setting: empty is valid (OS resolver), literal IPv4/IPv6 are valid,
+// hostnames and host:port forms are rejected.
+func TestValidateCustomDNS(t *testing.T) {
+	valid := []string{"", "119.29.29.29", "1.1.1.1", "::1", "2402:4e00::", " 8.8.8.8 "}
+	for _, v := range valid {
+		if err := ValidateCustomDNS(v); err != nil {
+			t.Errorf("ValidateCustomDNS(%q): expected nil, got %v", v, err)
+		}
+	}
+	invalid := []string{"dns.example.com", "1.1.1.1:5353", "999.1.2.3", "[::1]:53", "localhost"}
+	for _, v := range invalid {
+		if err := ValidateCustomDNS(v); err == nil {
+			t.Errorf("ValidateCustomDNS(%q): expected error, got nil", v)
+		}
+	}
+}
+
+// TestLoadCustomDNS verifies that valid literal-IP custom_dns values
+// (v4 and v6) survive a load, and that a missing key decodes to empty.
+func TestLoadCustomDNS(t *testing.T) {
+	path := withTempHome(t)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	for _, ip := range []string{"119.29.29.29", "2402:4e00::"} {
+		data := []byte(`{
+  "domains": [],
+  "forwards": [],
+  "settings": {"paused": false, "dns_refresh_minutes": 5, "custom_dns": "` + ip + `"}
+}`)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if c.Settings.CustomDNS != ip {
+			t.Fatalf("expected CustomDNS=%q, got %q", ip, c.Settings.CustomDNS)
+		}
+	}
+
+	// Missing key decodes to empty (OS resolver), and the rest of the
+	// config is untouched.
+	missing := []byte(`{
+  "domains": [{"id": "abc12345", "domain": "tunnel.example.com"}],
+  "forwards": [],
+  "settings": {"paused": false}
+}`)
+	if err := os.WriteFile(path, missing, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Settings.CustomDNS != "" {
+		t.Fatalf("expected empty CustomDNS for missing key, got %q", c.Settings.CustomDNS)
+	}
+	if len(c.Domains) != 1 {
+		t.Fatalf("expected config preserved for missing key, got %d domains", len(c.Domains))
+	}
+}
+
+// TestLoadInvalidCustomDNSResetsToEmpty verifies that a persisted custom_dns
+// value that is not a literal IP is treated as a structural mismatch and the
+// whole config is reset to empty (no migration), per the reset policy.
+func TestLoadInvalidCustomDNSResetsToEmpty(t *testing.T) {
+	path := withTempHome(t)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	bad := []byte(`{
+  "domains": [{"id": "abc12345", "domain": "tunnel.example.com"}],
+  "forwards": [{"id": "fwd00001", "listen_port": 8080, "target_host": "internal.svc", "target_port": 80, "enabled": true}],
+  "settings": {"paused": false, "dns_refresh_minutes": 5, "custom_dns": "dns.example.com"}
+}`)
+	if err := os.WriteFile(path, bad, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load on invalid custom_dns should not error: %v", err)
+	}
+	if len(c.Domains) != 0 || len(c.Forwards) != 0 {
+		t.Fatalf("expected reset to empty, got domains=%d forwards=%d", len(c.Domains), len(c.Forwards))
+	}
+	if c.Settings.CustomDNS != "" {
+		t.Fatalf("expected empty CustomDNS after reset, got %q", c.Settings.CustomDNS)
 	}
 }
 

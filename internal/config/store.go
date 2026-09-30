@@ -84,6 +84,14 @@ func Load() (*Config, error) {
 		cfg.Settings.DNSRefreshMinutes = DefaultDNSRefreshMinutes
 	}
 
+	// A persisted custom DNS value that is not a literal IP is treated as a
+	// structural mismatch: reset to an empty config per the no-migration
+	// policy rather than guessing at the user's intent.
+	if err := ValidateCustomDNS(cfg.Settings.CustomDNS); err != nil {
+		log.Printf("config: invalid custom_dns %q at %s; resetting to empty (no migration)", cfg.Settings.CustomDNS, path)
+		return NewDefaultConfig(), nil
+	}
+
 	return &cfg, nil
 }
 

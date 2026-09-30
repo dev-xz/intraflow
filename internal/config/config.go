@@ -61,6 +61,11 @@ type Settings struct {
 	// forward targets. Defaults to 5; a zero value present in an otherwise
 	// valid config is normalized to 5 on load.
 	DNSRefreshMinutes int `json:"dns_refresh_minutes"`
+	// CustomDNS is an optional literal IP (v4 or v6) of a DNS server that
+	// forward-target hostname resolution queries directly (port 53),
+	// bypassing the OS resolver and its cache. Empty means the OS resolver
+	// is used. See ValidateCustomDNS.
+	CustomDNS string `json:"custom_dns"`
 }
 
 // Config is the top-level persisted state for IntraFlow.
