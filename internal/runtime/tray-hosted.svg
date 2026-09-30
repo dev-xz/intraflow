@@ -1,29 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="IntraFlow hosting active">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" role="img" aria-label="IntraFlow hosting active">
   <!--
     macOS menu-bar TEMPLATE image (HOSTED / 托管中).
-    The open gateway is the public entry point and the continuous arrow is
-    traffic being routed to the internal target. The 5px stroke and the
-    8..56 / 9..55 silhouette are intentionally sized for a 16pt status item.
-    Keep all visible pixels pure black; macOS supplies the template tint.
+    Solid node = the 127.0.0.1 loopback; the bold right arrow punched through
+    it is traffic being forwarded on to the internal target. The punched
+    counterform is negative space, so the state reads at 22pt; the solid
+    silhouette matches the weight of neighbouring status icons.
+    Pure black + alpha only (fill-rule cutout, no white paint); macOS
+    supplies the template tint. Render: qlmanage -t -s 512 on this file,
+    then unmatte white->alpha and downscale to 64x64 (see commit message).
   -->
-  <path
-    d="M31 11H18c-4.4 0-8 3.6-8 8v26c0 4.4 3.6 8 8 8h13"
-    fill="none"
-    stroke="#000000"
-    stroke-width="5"
-    stroke-linecap="round"
-    stroke-linejoin="round"/>
-  <path
-    d="M30 32H47"
-    fill="none"
-    stroke="#000000"
-    stroke-width="5"
-    stroke-linecap="round"
-    stroke-linejoin="round"/>
-  <path
-    d="M43 22L56 32L43 42Z"
-    fill="#000000"
-    stroke="#000000"
-    stroke-width="1"
-    stroke-linejoin="round"/>
+  <path fill="#000000" fill-rule="evenodd" d="M59 32 A27 27 0 1 0 5 32 A27 27 0 1 0 59 32 Z M10 26.5 H34 V18 L55 32 L34 46 V37.5 H10 Z"/>
 </svg>

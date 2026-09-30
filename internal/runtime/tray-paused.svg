@@ -1,39 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="IntraFlow hosting paused">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" role="img" aria-label="IntraFlow hosting paused">
   <!--
-    macOS menu-bar TEMPLATE image (PAUSED / 非托管).
-    This keeps the active icon's open gateway, but breaks the route and uses
-    two clear pause bars instead of a diagonal disabled/error slash. The
-    shared 5px stroke and 4px pause bars keep the state change stable at 16pt.
-    Keep all visible pixels pure black; macOS supplies the template tint.
+    macOS menu-bar TEMPLATE image (PAUSED / 已暂停).
+    Same solid loopback node as the active state, but the punched
+    counterform is a pair of pause bars: the flow is held at the node.
+    Sharing one silhouette keeps the pair cohesive; swapping the cutout
+    (arrow vs bars) makes the state glanceable at 22pt.
+    Pure black + alpha only (fill-rule cutout, no white paint); macOS
+    supplies the template tint. Render: qlmanage -t -s 512 on this file,
+    then unmatte white->alpha and downscale to 64x64 (see commit message).
   -->
-  <path
-    d="M31 11H18c-4.4 0-8 3.6-8 8v26c0 4.4 3.6 8 8 8h13"
-    fill="none"
-    stroke="#000000"
-    stroke-width="5"
-    stroke-linecap="round"
-    stroke-linejoin="round"/>
-  <path
-    d="M30 32H37"
-    fill="none"
-    stroke="#000000"
-    stroke-width="5"
-    stroke-linecap="round"
-    stroke-linejoin="round"/>
-  <line
-    x1="41"
-    y1="23"
-    x2="41"
-    y2="41"
-    stroke="#000000"
-    stroke-width="4"
-    stroke-linecap="round"/>
-  <line
-    x1="57"
-    y1="23"
-    x2="57"
-    y2="41"
-    stroke="#000000"
-    stroke-width="4"
-    stroke-linecap="round"/>
+  <path fill="#000000" fill-rule="evenodd" d="M59 32 A27 27 0 1 0 5 32 A27 27 0 1 0 59 32 Z M20.25 20 H28.75 V44 H20.25 Z M35.25 20 H43.75 V44 H35.25 Z"/>
 </svg>
